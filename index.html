@@ -8,8 +8,7 @@
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; background: #f6f8fa; color: #24292f; }
     .player-card { background: #fff; border: 1px solid #d0d7de; border-radius: 10px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
     h2 { margin-top: 0; font-size: 1.25rem; }
-    .now-playing { font-weight: 600; color: #0969da; margin-bottom: 8px; word-break: break-all; }
-    .source-info { font-size: 12px; color: #57606a; margin-bottom: 12px; }
+    .now-playing { font-weight: 600; color: #0969da; margin-bottom: 12px; word-break: break-all; }
     .error-msg { font-size: 13px; color: #cf222e; background: #ffebe9; padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; display: none; }
     audio, video { width: 100%; border-radius: 6px; margin-bottom: 16px; outline: none; display: none; }
     video { max-height: 360px; background: #000; }
@@ -27,7 +26,6 @@
   <h2>🎵 linkdownload 媒体播放器</h2>
   <div class="status" id="status">正在加载播放列表...</div>
   <div class="now-playing" id="nowPlaying">未选择媒体</div>
-  <div class="source-info" id="sourceInfo"></div>
   <div class="error-msg" id="errorMsg"></div>
 
   <audio id="audioPlayer" controls preload="metadata"></audio>
@@ -39,7 +37,6 @@
 <script>
   const statusEl = document.getElementById('status');
   const nowPlayingEl = document.getElementById('nowPlaying');
-  const sourceInfoEl = document.getElementById('sourceInfo');
   const errorMsgEl = document.getElementById('errorMsg');
   const audioPlayer = document.getElementById('audioPlayer');
   const videoPlayer = document.getElementById('videoPlayer');
@@ -47,28 +44,6 @@
 
   let tracks = [];
   let currentIndex = -1;
-  let currentSourceIdx = 0;
-  let currentUrls = [];
-
-  // 使用 GitHub Releases 专线 + 多镜像自动切换（支持2GB以内大文件与进度拖拽）
-  function buildCandidateUrls(track) {
-    const rawReleaseUrl = track.url;
-    return [
-      { label: 'GitHub Release 官方直链', url: rawReleaseUrl },
-      { label: '加速镜像节点 1 (ghproxy)', url: `https://ghproxy.com{rawReleaseUrl}` },
-      { label: '加速镜像节点 2 (ghfast)', url: `https://ghfast.top{rawReleaseUrl}` }
-    ];
-  }
-
-
-  function showError(text) {
-    errorMsgEl.textContent = text;
-    errorMsgEl.style.display = 'block';
-  }
-
-  function hideError() {
-    errorMsgEl.style.display = 'none';
-  }
 
   function renderPlaylist() {
     playlistEl.innerHTML = '';
@@ -90,67 +65,36 @@
     });
   }
 
-  function loadCurrentSource() {
-    const track = tracks[currentIndex];
-    const source = currentUrls[currentSourceIdx];
-    const isVideo = ['mp4', 'webm'].includes(track.ext.toLowerCase());
-    const activePlayer = isVideo ? videoPlayer : audioPlayer;
-
-    sourceInfoEl.textContent = `当前线路 (${currentSourceIdx + 1}/${currentUrls.length})：${source.label}`;
-    activePlayer.src = source.url;
-    activePlayer.load();
-    activePlayer.play().catch(err => {
-      // 仅记录自动播放策略拦截，不视为资源损坏
-      if (err.name !== 'NotAllowedError') {
-        console.warn('播放触发异常:', err);
-      }
-    });
-  }
-
-  function handleMediaError() {
-    if (currentIndex < 0) return;
-    // 如果还有备用线路，自动切换下一条
-    if (currentSourceIdx + 1 < currentUrls.length) {
-      currentSourceIdx++;
-      loadCurrentSource();
-    } else {
-      showError(`所有线路均无法播放「${tracks[currentIndex].name}」。可能原因：文件本身已损坏（例如抓取到了HTML网页而非真实音视频）或网络无法连接外部节点。`);
-      sourceInfoEl.textContent = '播放失败';
-    }
-  }
-
-  audioPlayer.addEventListener('error', handleMediaError);
-  videoPlayer.addEventListener('error', handleMediaError);
-
-  audioPlayer.addEventListener('ended', () => playTrack((currentIndex + 1) % tracks.length));
-  videoPlayer.addEventListener('ended', () => playTrack((currentIndex + 1) % tracks.length));
-
   function playTrack(index) {
     if (index < 0 || index >= tracks.length) return;
     currentIndex = index;
-    currentSourceIdx = 0;
-    hideError();
+    errorMsgEl.style.display = 'none';
 
     const track = tracks[index];
-    currentUrls = buildCandidateUrls(track.name);
     nowPlayingEl.textContent = `正在播放：${track.displayName}`;
     renderPlaylist();
 
     const isVideo = ['mp4', 'webm'].includes(track.ext.toLowerCase());
-    if (isVideo) {
-      audioPlayer.pause();
-      audioPlayer.removeAttribute('src');
-      audioPlayer.style.display = 'none';
-      videoPlayer.style.display = 'block';
-    } else {
-      videoPlayer.pause();
-      videoPlayer.removeAttribute('src');
-      videoPlayer.style.display = 'none';
-      audioPlayer.style.display = 'block';
-    }
+    const activePlayer = isVideo ? videoPlayer : audioPlayer;
+    const idlePlayer = isVideo ? audioPlayer : videoPlayer;
 
-    loadCurrentSource();
+    idlePlayer.pause();
+    idlePlayer.removeAttribute('src');
+    idlePlayer.style.display = 'none';
+
+    activePlayer.style.display = 'block';
+    activePlayer.src = track.url;
+    activePlayer.load();
+    activePlayer.play().catch(err => {
+      if (err.name !== 'NotAllowedError') {
+        errorMsgEl.textContent = `播放异常：${err.message}`;
+        errorMsgEl.style.display = 'block';
+      }
+    });
   }
+
+  audioPlayer.addEventListener('ended', () => playTrack((currentIndex + 1) % tracks.length));
+  videoPlayer.addEventListener('ended', () => playTrack((currentIndex + 1) % tracks.length));
 
   async function init() {
     try {
@@ -159,11 +103,11 @@
       tracks = await res.json();
 
       if (tracks.length === 0) {
-        statusEl.textContent = '播放列表为空。';
+        statusEl.textContent = '播放列表为空，请先等待 Actions 构建完成。';
         return;
       }
 
-      statusEl.textContent = `加载完成（共 ${tracks.length} 个文件，点击任意条目开始播放）`;
+      statusEl.textContent = `加载完成（共 ${tracks.length} 个文件，站内高速直连）`;
       renderPlaylist();
     } catch (err) {
       statusEl.textContent = `加载出错：${err.message}`;
