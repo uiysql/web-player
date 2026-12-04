@@ -50,15 +50,16 @@
   let currentSourceIdx = 0;
   let currentUrls = [];
 
-  // 为每个文件构建多条备用播放线路
-  function buildCandidateUrls(filename) {
-    const encoded = encodeURIComponent(filename);
+  // 使用 GitHub Releases 专线 + 多镜像自动切换（支持2GB以内大文件与进度拖拽）
+  function buildCandidateUrls(track) {
+    const rawReleaseUrl = track.url;
     return [
-      { label: 'jsDelivr CDN', url: `https://jsdelivr.net{encoded}` },
-      { label: 'GitHub Raw 直链', url: `https://githubusercontent.com{encoded}` },
-      { label: 'GitHub 镜像节点', url: `https://ghfast.top/https://githubusercontent.com{encoded}` }
+      { label: 'GitHub Release 官方直链', url: rawReleaseUrl },
+      { label: '加速镜像节点 1 (ghproxy)', url: `https://ghproxy.com{rawReleaseUrl}` },
+      { label: '加速镜像节点 2 (ghfast)', url: `https://ghfast.top{rawReleaseUrl}` }
     ];
   }
+
 
   function showError(text) {
     errorMsgEl.textContent = text;
