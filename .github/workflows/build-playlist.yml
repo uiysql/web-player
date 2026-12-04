@@ -1,11 +1,11 @@
-name: Build Playlist
+name: Build Playlist & Sync Media
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
   schedule:
-    - cron: '0 */2 * * *' # 每2小时自动同步一次 linkdownload 的最新文件
+    - cron: '0 */2 * * *'
 
 permissions:
   contents: write
@@ -23,50 +23,94 @@ jobs:
           repository: uiysql/linkdownload
           path: media_repo
 
-      - name: Install mutagen for metadata
-        run: pip install mutagen
-
-      - name: Generate playlist.json
+      - name: Install dependencies
         run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install mutagen
+
+      - name: Process media & generate playlist.json
+        run: |
+          mkdir -p dist_media
           python3 - << 'EOF'
-          import os, json
+          import os, json, subprocess, urllib.parse
           from mutagen import File
 
           media_dir = "media_repo"
+          out_dir = "dist_media"
           exts = ('.mp3', '.wav', '.ogg', '.m4a', '.flac', '.mp4', '.webm')
           playlist = []
 
           for fname in sorted(os.listdir(media_dir)):
-              if fname.lower().endswith(exts):
-                  fpath = os.path.join(media_dir, fname)
-                  base_name = os.path.splitext(fname)[0]
-                  ext = os.path.splitext(fname)[1].lstrip('.')
-                  display_name = base_name
-                  has_meta = False
+              if not fname.lower().endswith(exts):
+                  continue
+              fpath = os.path.join(media_dir, fname)
 
-                  try:
-                      audio = File(fpath, easy=True)
-                      if audio and 'title' in audio and audio['title'][0].strip():
-                          title = audio['title'][0].strip()
-                          artist = audio['artist'][0].strip() if 'artist' in audio else ''
-                          display_name = f"{title} - {artist}" if artist else title
-                          has_meta = True
-                  except Exception:
-                      pass
+              # 1. 过滤掉抓取失败的 HTML 网页假文件
+              with open(fpath, 'rb') as f:
+                  head = f.read(512).lower()
+                  if b'<!doctype html' in head or b'<html' in head:
+                      print(f"跳过损坏的HTML假文件: {fname}")
+                      continue
 
-                  # 使用 jsDelivr CDN 加速媒体文件直链，避免 ://githubusercontent.com 无法访问
-                  cdn_url = f"https://jsdelivr.net{fname}"
-                  playlist.append({
-                      "name": fname,
-                      "ext": ext,
-                      "url": cdn_url,
-                      "displayName": display_name,
-                      "hasMeta": has_meta
-                  })
+              base_name = os.path.splitext(fname)[0]
+              ext = os.path.splitext(fname)[1].lstrip('.').lower()
+              display_name = base_name
+              has_meta = False
+
+              # 2. 提取元数据（优先使用元数据标题）
+              try:
+                  audio = File(fpath, easy=True)
+                  if audio and 'title' in audio and audio['title'][0].strip():
+                      title = audio['title'][0].strip()
+                      artist = audio['artist'][0].strip() if 'artist' in audio else ''
+                      display_name = f"{title} - {artist}" if artist else title
+                      has_meta = True
+              except Exception:
+                  pass
+
+              # 3. 统一转换为标准浏览器兼容格式（解决m4a/opus伪装mp3无法解码的问题）
+              target_ext = 'mp4' if ext in ('mp4', 'webm') else 'mp3'
+              safe_fname = f"{base_name}.{target_ext}"
+              out_path = os.path.join(out_dir, safe_fname)
+
+              if target_ext == 'mp3':
+                  subprocess.run([
+                      'ffmpeg', '-y', '-i', fpath,
+                      '-vn', '-acodec', 'libmp3lame', '-q:a', '4',
+                      '-map_metadata', '0', out_path
+                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              else:
+                  subprocess.run([
+                      'ffmpeg', '-y', '-i', fpath,
+                      '-c:v', 'libx264', '-c:a', 'aac', '-movflags', '+faststart',
+                      out_path
+                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+              if not os.path.exists(out_path) or os.path.getsize(out_path) < 1024:
+                  continue
+
+              encoded_name = urllib.parse.quote(safe_fname)
+              release_url = f"https://github.com{encoded_name}"
+
+              playlist.append({
+                  "name": safe_fname,
+                  "ext": target_ext,
+                  "url": release_url,
+                  "displayName": display_name,
+                  "hasMeta": has_meta
+              })
 
           with open("playlist.json", "w", encoding="utf-8") as f:
               json.dump(playlist, f, ensure_ascii=False, indent=2)
           EOF
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: media-latest
+          name: Latest Media Assets
+          files: dist_media/*
+          prerelease: false
 
       - name: Commit and push playlist.json
         run: |
