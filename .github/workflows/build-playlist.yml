@@ -1,4 +1,4 @@
-name: Build Playlist & Sync Media
+name: Build Playlist & Local Media
 
 on:
   push:
@@ -28,15 +28,16 @@ jobs:
           sudo apt-get update && sudo apt-get install -y ffmpeg
           pip install mutagen
 
-      - name: Process media & generate playlist.json
+      - name: Convert media to site folder & generate playlist.json
         run: |
-          mkdir -p dist_media
+          rm -rf media
+          mkdir -p media
           python3 - << 'EOF'
           import os, json, subprocess, urllib.parse
           from mutagen import File
 
           media_dir = "media_repo"
-          out_dir = "dist_media"
+          out_dir = "media"
           exts = ('.mp3', '.wav', '.ogg', '.m4a', '.flac', '.mp4', '.webm')
           playlist = []
 
@@ -45,11 +46,11 @@ jobs:
                   continue
               fpath = os.path.join(media_dir, fname)
 
-              # 1. 过滤掉抓取失败的 HTML 网页假文件
+              # 过滤掉抓取失败的 HTML 假文件
               with open(fpath, 'rb') as f:
                   head = f.read(512).lower()
                   if b'<!doctype html' in head or b'<html' in head:
-                      print(f"跳过损坏的HTML假文件: {fname}")
+                      print(f"跳过HTML假文件: {fname}")
                       continue
 
               base_name = os.path.splitext(fname)[0]
@@ -57,7 +58,7 @@ jobs:
               display_name = base_name
               has_meta = False
 
-              # 2. 提取元数据（优先使用元数据标题）
+              # 提取元数据
               try:
                   audio = File(fpath, easy=True)
                   if audio and 'title' in audio and audio['title'][0].strip():
@@ -68,7 +69,7 @@ jobs:
               except Exception:
                   pass
 
-              # 3. 统一转换为标准浏览器兼容格式（解决m4a/opus伪装mp3无法解码的问题）
+              # 统一转码为浏览器原生100%支持的格式（64k单声道/立体声足够播客清晰播放，且体积大幅减小）
               target_ext = 'mp4' if ext in ('mp4', 'webm') else 'mp3'
               safe_fname = f"{base_name}.{target_ext}"
               out_path = os.path.join(out_dir, safe_fname)
@@ -76,13 +77,13 @@ jobs:
               if target_ext == 'mp3':
                   subprocess.run([
                       'ffmpeg', '-y', '-i', fpath,
-                      '-vn', '-acodec', 'libmp3lame', '-q:a', '4',
+                      '-vn', '-acodec', 'libmp3lame', '-b:a', '96k', '-ar', '44100',
                       '-map_metadata', '0', out_path
                   ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
               else:
                   subprocess.run([
                       'ffmpeg', '-y', '-i', fpath,
-                      '-c:v', 'libx264', '-c:a', 'aac', '-movflags', '+faststart',
+                      '-c:v', 'libx264', '-preset', 'fast', '-c:a', 'aac', '-movflags', '+faststart',
                       out_path
                   ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -90,12 +91,13 @@ jobs:
                   continue
 
               encoded_name = urllib.parse.quote(safe_fname)
-              release_url = f"https://github.com{encoded_name}"
+              # 直接使用站内相对路径，同源直连
+              local_url = f"./media/{encoded_name}"
 
               playlist.append({
                   "name": safe_fname,
                   "ext": target_ext,
-                  "url": release_url,
+                  "url": local_url,
                   "displayName": display_name,
                   "hasMeta": has_meta
               })
@@ -104,17 +106,9 @@ jobs:
               json.dump(playlist, f, ensure_ascii=False, indent=2)
           EOF
 
-      - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: media-latest
-          name: Latest Media Assets
-          files: dist_media/*
-          prerelease: false
-
-      - name: Commit and push playlist.json
+      - name: Commit and push media & playlist
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add playlist.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update playlist.json" && git push)
+          git add media playlist.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Sync media and playlist" && git push)
