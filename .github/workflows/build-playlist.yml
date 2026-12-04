@@ -1,0 +1,76 @@
+name: Build Playlist
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */2 * * *' # 每2小时自动同步一次 linkdownload 的最新文件
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout web-player
+        uses: actions/checkout@v4
+
+      - name: Checkout linkdownload
+        uses: actions/checkout@v4
+        with:
+          repository: uiysql/linkdownload
+          path: media_repo
+
+      - name: Install mutagen for metadata
+        run: pip install mutagen
+
+      - name: Generate playlist.json
+        run: |
+          python3 - << 'EOF'
+          import os, json
+          from mutagen import File
+
+          media_dir = "media_repo"
+          exts = ('.mp3', '.wav', '.ogg', '.m4a', '.flac', '.mp4', '.webm')
+          playlist = []
+
+          for fname in sorted(os.listdir(media_dir)):
+              if fname.lower().endswith(exts):
+                  fpath = os.path.join(media_dir, fname)
+                  base_name = os.path.splitext(fname)[0]
+                  ext = os.path.splitext(fname)[1].lstrip('.')
+                  display_name = base_name
+                  has_meta = False
+
+                  try:
+                      audio = File(fpath, easy=True)
+                      if audio and 'title' in audio and audio['title'][0].strip():
+                          title = audio['title'][0].strip()
+                          artist = audio['artist'][0].strip() if 'artist' in audio else ''
+                          display_name = f"{title} - {artist}" if artist else title
+                          has_meta = True
+                  except Exception:
+                      pass
+
+                  # 使用 jsDelivr CDN 加速媒体文件直链，避免 ://githubusercontent.com 无法访问
+                  cdn_url = f"https://jsdelivr.net{fname}"
+                  playlist.append({
+                      "name": fname,
+                      "ext": ext,
+                      "url": cdn_url,
+                      "displayName": display_name,
+                      "hasMeta": has_meta
+                  })
+
+          with open("playlist.json", "w", encoding="utf-8") as f:
+              json.dump(playlist, f, ensure_ascii=False, indent=2)
+          EOF
+
+      - name: Commit and push playlist.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add playlist.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update playlist.json" && git push)
