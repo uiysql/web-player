@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitHub 仓库媒体播放器</title>
+  <!-- 引入 jsmediatags 用于解析音频元数据 -->
+  <script src="https://cloudflare.com"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; background: #f6f8fa; color: #24292f; }
+    .player-card { background: #fff; border: 1px solid #d0d7de; border-radius: 10px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
+    h2 { margin-top: 0; font-size: 1.25rem; }
+    .now-playing { font-weight: 600; color: #0969da; margin-bottom: 12px; word-break: break-all; }
+    audio, video { width: 100%; border-radius: 6px; margin-bottom: 16px; outline: none; }
+    video { max-height: 360px; background: #000; display: none; }
+    ul { list-style: none; padding: 0; margin: 0; border-top: 1px solid #d0d7de; max-height: 450px; overflow-y: auto; }
+    li { padding: 12px 10px; border-bottom: 1px solid #eaeef2; cursor: pointer; display: flex; justify-content: space-between; align-items: center; transition: background 0.15s; }
+    li:hover { background: #f3f4f6; }
+    li.active { background: #ddf4ff; color: #0969da; font-weight: 600; }
+    .badge { font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #eff1f3; color: #57606a; margin-left: 8px; flex-shrink: 0; }
+    .status { font-size: 13px; color: #57606a; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+
+<div class="player-card">
+  <h2>🎵 linkdownload 媒体播放器</h2>
+  <div class="status" id="status">正在从 GitHub 加载文件列表...</div>
+  <div class="now-playing" id="nowPlaying">未选择媒体</div>
+
+  <!-- 音频与视频播放器按需切换显示 -->
+  <audio id="audioPlayer" controls></audio>
+  <video id="videoPlayer" controls></video>
+
+  <ul id="playlist"></ul>
+</div>
+
+<script>
+  const REPO_OWNER = 'uiysql';
+  const REPO_NAME = 'linkdownload';
+  const API_URL = `https://github.com{REPO_OWNER}/${REPO_NAME}/contents/`;
+  const MEDIA_EXTS = ['.mp3', '.wav', '.ogg', '.m4a', '.flac', '.mp4', '.webm'];
+
+  const statusEl = document.getElementById('status');
+  const nowPlayingEl = document.getElementById('nowPlaying');
+  const audioPlayer = document.getElementById('audioPlayer');
+  const videoPlayer = document.getElementById('videoPlayer');
+  const playlistEl = document.getElementById('playlist');
+
+  let tracks = [];
+  let currentIndex = -1;
+
+  // 去掉文件后缀作为默认显示名称
+  function stripExtension(filename) {
+    return filename.replace(/\.[^/.]+$/, "");
+  }
+
+  // 解析单个文件的元数据（仅对音频文件尝试读取 ID3 标签）
+  function fetchMetadata(track) {
+    return new Promise((resolve) => {
+      if (!track.name.toLowerCase().endsWith('.mp3')) {
+        resolve();
+        return;
+      }
+      window.jsmediatags.read(track.url, {
+        onSuccess: (tag) => {
+          const { title, artist } = tag.tags;
+          if (title && title.trim()) {
+            track.displayName = artist ? `${title.trim()} - ${artist.trim()}` : title.trim();
+            track.hasMeta = true;
+          }
+          resolve();
+        },
+        onError: () => {
+          // 读取失败或无标签时静默保留文件名
+          resolve();
+        }
+      });
+    });
+  }
+
+  // 渲染播放列表
+  function renderPlaylist() {
+    playlistEl.innerHTML = '';
+    tracks.forEach((track, index) => {
+      const li = document.createElement('li');
+      if (index === currentIndex) li.classList.add('active');
+
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = `${index + 1}. ${track.displayName}`;
+
+      const badgeSpan = document.createElement('span');
+      badgeSpan.className = 'badge';
+      badgeSpan.textContent = track.hasMeta ? '元数据' : track.ext.toUpperCase();
+
+      li.appendChild(titleSpan);
+      li.appendChild(badgeSpan);
+      li.onclick = () => playTrack(index);
+      playlistEl.appendChild(li);
+    });
+  }
+
+  // 播放指定曲目
+  function playTrack(index) {
+    if (index < 0 || index >= tracks.length) return;
+    currentIndex = index;
+    const track = tracks[index];
+    nowPlayingEl.textContent = `正在播放：${track.displayName}`;
+    renderPlaylist();
+
+    const isVideo = ['.mp4', '.webm'].includes(track.ext.toLowerCase());
+    if (isVideo) {
+      audioPlayer.pause();
+      audioPlayer.style.display = 'none';
+      videoPlayer.style.display = 'block';
+      videoPlayer.src = track.url;
+      videoPlayer.play();
+    } else {
+      videoPlayer.pause();
+      videoPlayer.style.display = 'none';
+      audioPlayer.style.display = 'block';
+      audioPlayer.src = track.url;
+      audioPlayer.play();
+    }
+  }
+
+  // 自动播放下一首
+  audioPlayer.addEventListener('ended', () => playTrack((currentIndex + 1) % tracks.length));
+  videoPlayer.addEventListener('ended', () => playTrack((currentIndex + 1) % tracks.length));
+
+  // 初始化拉取 GitHub 仓库内容
+  async function init() {
+    try {
+      const res = await fetch(API_URL);
+      if (!res.ok) throw new Error(`GitHub API 请求失败 (${res.status})`);
+      const files = await res.json();
+
+      // 过滤出媒体文件
+      tracks = files
+        .filter(item => item.type === 'file' && MEDIA_EXTS.some(ext => item.name.toLowerCase().endsWith(ext)))
+        .map(item => {
+          const extMatch = item.name.match(/\.[^/.]+$/);
+          return {
+            name: item.name,
+            ext: extMatch ? extMatch[0].replace('.', '') : '',
+            url: item.download_url,
+            displayName: stripExtension(item.name),
+            hasMeta: false
+          };
+        });
+
+      if (tracks.length === 0) {
+        statusEl.textContent = '仓库中未找到支持的音视频文件。';
+        return;
+      }
+
+      statusEl.textContent = `共加载 ${tracks.length} 个文件，正在读取元数据...`;
+      renderPlaylist();
+
+      // 并发读取所有音频的元数据并实时刷新列表名称
+      await Promise.all(tracks.map(async (track) => {
+        await fetchMetadata(track);
+        renderPlaylist();
+      }));
+
+      statusEl.textContent = `加载完成（共 ${tracks.length} 个文件）`;
+    } catch (err) {
+      statusEl.textContent = `加载出错：${err.message}`;
+    }
+  }
+
+  init();
+</script>
+
+</body>
+</html>
